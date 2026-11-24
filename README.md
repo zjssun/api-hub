@@ -54,6 +54,10 @@ GET samrol-express.shop/hotlist/juejin
 
 ## 📝 更新日志 | Changelog
 
+### 2026-11-24
+- 访客与用户关联：visitors 表新增 user_phone 列，访客拦截器在记录访问时同步解析 X-Auth-Token，登录请求把该访客 uid 绑定到最近登录的手机号（异步线程内查库，不阻塞请求；游客请求不抹除既有绑定，NULL 即纯访客）。
+- 解析历史记录操作者：parse_history 表新增 user_phone 列，resolve 入库时写入当前登录用户手机号（访客为 NULL），subject 字段保留不变，可按手机号过滤某用户全部解析记录。表结构变更脚本：[doc/sql/20261123-visitor-parse-history-phone.sql](doc/sql/20261123-visitor-parse-history-phone.sql)。
+
 ### 2026-11-19
 - 修复下载视频微信无法分享（"不能分享这种格式视频"）：yt-dlp 默认格式排序偏好 hvc1/vp9，mp4 容器内实为 HEVC/VP9+Opus。格式选择器按画质分层——≤1080P 与"最佳画质"档走 avc1+m4a 优先链产出可分享的 h264+aac；>1080P 档维持最优编码（YouTube 4K 无 h264 流，用户自选画质换取不可分享）；全链保留无编码约束兜底，零 avc1 视频降级原编码不影响下载。
 

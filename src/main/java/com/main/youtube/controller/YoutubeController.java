@@ -66,7 +66,9 @@ public class YoutubeController extends ABaseController {
         Long userId = authService.resolveToken(httpRequest.getHeader("X-Auth-Token"));
         checkServiceOpen(userId);
         VideoInfo info = ytDlpService.resolve(request.getQuery());
-        historyService.record(ParseHistoryService.subject(userId, httpRequest.getHeader("X-Visitor-Id")), info);
+        com.main.entity.po.User operator = userId != null ? authService.findUser(userId) : null;
+        historyService.record(ParseHistoryService.subject(userId, httpRequest.getHeader("X-Visitor-Id")),
+                operator != null ? operator.getPhone() : null, info);
         return getSuccessResponseVO(info);
     }
 

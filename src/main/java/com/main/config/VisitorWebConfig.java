@@ -1,5 +1,6 @@
 package com.main.config;
 
+import com.main.service.AuthService;
 import com.main.service.VisitorService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -17,14 +18,16 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 public class VisitorWebConfig implements WebMvcConfigurer {
 
     private final VisitorService visitorService;
+    private final AuthService authService;
 
-    public VisitorWebConfig(VisitorService visitorService) {
+    public VisitorWebConfig(VisitorService visitorService, AuthService authService) {
         this.visitorService = visitorService;
+        this.authService = authService;
     }
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(new VisitorInterceptor(visitorService)).addPathPatterns("/**");
+        registry.addInterceptor(new VisitorInterceptor(visitorService, authService)).addPathPatterns("/**");
     }
 
     static class VisitorInterceptor implements HandlerInterceptor {
@@ -32,16 +35,19 @@ public class VisitorWebConfig implements WebMvcConfigurer {
         private static final String HEADER = "X-Visitor-Id";
 
         private final VisitorService visitorService;
+        private final AuthService authService;
 
-        VisitorInterceptor(VisitorService visitorService) {
+        VisitorInterceptor(VisitorService visitorService, AuthService authService) {
             this.visitorService = visitorService;
+            this.authService = authService;
         }
 
         @Override
         public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
             String uid = request.getHeader(HEADER);
             if (StringUtils.hasText(uid)) {
-                visitorService.recordAsync(uid.trim(), clientIp(request));
+                Long userId = authService.resolveToken(request.getHeader("X-Auth-Token"));
+                visitorService.recordAsync(uid.trim(), clientIp(request), userId);
             }
             return true;
         }

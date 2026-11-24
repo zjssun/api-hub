@@ -21,5 +21,9 @@ public class ParseHistory implements Serializable {
     private String tagType;
     private String sizeText;
     private String webpageUrl;
+
+    /** 操作用户手机号，NULL=访客 */
+    private String userPhone;
+
     private LocalDateTime createdAt;
 }

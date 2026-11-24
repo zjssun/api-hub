@@ -33,8 +33,8 @@ public class ParseHistoryService {
         return StringUtils.hasText(visitorUid) ? "v:" + visitorUid.trim() : null;
     }
 
-    /** 解析成功后入库；失败只记日志不影响主流程 */
-    public void record(String subject, VideoInfo info) {
+    /** 解析成功后入库；失败只记日志不影响主流程。userPhone 为操作用户手机号，访客传 null */
+    public void record(String subject, String userPhone, VideoInfo info) {
         if (!StringUtils.hasText(subject) || info == null || !StringUtils.hasText(info.getId())) {
             return;
         }
@@ -60,6 +60,7 @@ public class ParseHistoryService {
             h.setSizeText(formatBytes(maxSize));
             h.setWebpageUrl(info.getWebpageUrl() != null ? info.getWebpageUrl()
                     : "https://www.youtube.com/watch?v=" + info.getId());
+            h.setUserPhone(userPhone);
             h.setCreatedAt(LocalDateTime.now());
 
             mapper.deleteBySubjectAndVideo(subject, info.getId());

@@ -18,4 +18,7 @@ public class Visitor implements Serializable {
     private LocalDateTime lastSeen;
     private String lastIp;
     private Integer visitCount;
+
+    /** 该访客最近登录过的用户手机号，NULL=纯访客 */
+    private String userPhone;
 }

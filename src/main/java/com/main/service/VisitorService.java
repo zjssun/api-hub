@@ -20,21 +20,29 @@ public class VisitorService {
     private static final Pattern VALID_UID = Pattern.compile("^[A-Za-z0-9_-]{6,64}$");
 
     private final VisitorMapper visitorMapper;
+    private final AuthService authService;
 
     /** 异步落库，不阻塞请求线程 */
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
-    public VisitorService(VisitorMapper visitorMapper) {
+    public VisitorService(VisitorMapper visitorMapper, AuthService authService) {
         this.visitorMapper = visitorMapper;
+        this.authService = authService;
     }
 
-    public void recordAsync(String uid, String ip) {
+    public void recordAsync(String uid, String ip, Long userId) {
         if (uid == null || !VALID_UID.matcher(uid).matches()) {
             return;
         }
         executor.submit(() -> {
             try {
-                visitorMapper.upsertVisit(uid, truncate(ip, 45), LocalDateTime.now());
+                // 登录请求把访客 uid 绑定到手机号；游客请求保留既有绑定不抹除
+                String phone = null;
+                if (userId != null) {
+                    var user = authService.findUser(userId);
+                    phone = user != null ? user.getPhone() : null;
+                }
+                visitorMapper.upsertVisit(uid, truncate(ip, 45), LocalDateTime.now(), phone);
             } catch (Exception e) {
                 logger.warn("记录访客失败 uid={}: {}", uid, e.getMessage());
             }

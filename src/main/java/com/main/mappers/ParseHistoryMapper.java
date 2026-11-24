@@ -11,8 +11,8 @@ import java.util.List;
 
 public interface ParseHistoryMapper {
 
-    @Insert("INSERT INTO parse_history (subject, video_id, title, platform, thumb, tag, tag_type, size_text, webpage_url, created_at) " +
-            "VALUES (#{subject}, #{videoId}, #{title}, #{platform}, #{thumb}, #{tag}, #{tagType}, #{sizeText}, #{webpageUrl}, #{createdAt})")
+    @Insert("INSERT INTO parse_history (subject, video_id, title, platform, thumb, tag, tag_type, size_text, webpage_url, user_phone, created_at) " +
+            "VALUES (#{subject}, #{videoId}, #{title}, #{platform}, #{thumb}, #{tag}, #{tagType}, #{sizeText}, #{webpageUrl}, #{userPhone}, #{createdAt})")
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(ParseHistory history);
 
