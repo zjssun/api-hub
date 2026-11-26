@@ -54,6 +54,10 @@ GET samrol-express.shop/hotlist/juejin
 
 ## 📝 更新日志 | Changelog
 
+### 2026-11-26
+- 修复 GIF 任务产物取回失败（"产物文件不存在或已被清理"）：GIF 转码删除源 mp4 后 completedFiles 残留失效路径，缓存迁移（moveToCache）搬迁该不存在文件时异常中断——中断点恰在 gif 已迁入 _cache、filePath 尚未更新指向新位置之间，导致 /file 取件时路径失效。修复：转码成功后 completedFiles 内 mp4 路径同步替换为 gif；缓存迁移只收磁盘真实存在的文件，任何失效路径不再中断整体迁移（防御同类"产物被替换/删除"场景）。
+- X/Twitter GIF 链接解析下载能力确认（无需改动）：X 的"GIF"实为静音循环 mp4（API 类型 animated_gif），yt-dlp 按普通视频处理，裸 /status/xxx 链接解析、下载、GIF 转码全链路可用。已知边界（yt-dlp 自身限制）：带 /video/N 索引后缀的 GIF 链接在 --no-playlist 下报 "Media #N is not a video"（索引分支类型校验写死 type=video），用户去掉索引后缀重新解析即可。
+
 ### 2026-11-24
 - 访客与用户关联：visitors 表新增 user_phone 列，访客拦截器在记录访问时同步解析 X-Auth-Token，登录请求把该访客 uid 绑定到最近登录的手机号（异步线程内查库，不阻塞请求；游客请求不抹除既有绑定，NULL 即纯访客）。
 - 解析历史记录操作者：parse_history 表新增 user_phone 列，resolve 入库时写入当前登录用户手机号（访客为 NULL），subject 字段保留不变，可按手机号过滤某用户全部解析记录。表结构变更脚本：[doc/sql/20261123-visitor-parse-history-phone.sql](doc/sql/20261123-visitor-parse-history-phone.sql)。
@@ -64,6 +68,10 @@ GET samrol-express.shop/hotlist/juejin
 ### 2026-11-17
 - 评论功能软下架（小程序合规）：`GET /api/comments` 固定返回空列表（存量数据不再下发），`POST /api/comments` 抛 `BusinessException("评论功能已下架")` 供旧版客户端原样提示；comments 表与 CommentService 保留，随时可恢复。
 - 播放列表配额预检：DownloadRequest 新增客户端可选上报的 estimateBytes（选中档位估算单文件大小）与 entryCount；submit 对多条目任务校验"估算总量（estimateBytes × min(entryCount, playlistMaxItems)）≤ 当日剩余配额"，超出即拒并提示改低画质，避免播放列表任务烧穿整日配额；旧客户端不传则跳过校验，完全兼容。
+- 多视频保存方式开关：新版前端在解析到多视频/播放列表（entryCount>1）时显示"逐个保存 / 合并为一个"切换，逐个模式经 `/jobs/{id}/file?index=i` 循环存相册、合并模式取 `/file` 合并件；老版小程序走合并件路径零改动兼容。
+- 小程序主动更新提示：app.js onLaunch 挂 wx.getUpdateManager 监听，新版下载完成弹"重启应用更新"模态框，确认 applyUpdate。
+- 前端请求兜底文案"请求失败"改为"服务器正在维护"。
+- **部署依赖更新**：YouTube 强推 n-challenge 后，yt-dlp 需要外部 JS 运行时解签，否则 formats 只剩 storyboard 并报 `Requested format is not available`——服务器须安装 deno 并置于服务进程 PATH（建议 `/usr/local/bin/deno`），必要时配 yt-dlp-ejs 求解器（pipx 全局：`PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install 'yt-dlp[default]'`）。
 
 ### 2026-11-16
 - 短信验证码由 PNS（号码认证服务）改回 Dysmsapi（短信服务）：服务端自生成 6 位码经 SendSms 下发（`templateParam {"code":"..."}`），Redis 存 5 分钟本地核验（原 `vc:sms:` 键）；签名/模板/凭据配置不变，发送失败按错误码映射友好提示，网络类异常自动重试一次。

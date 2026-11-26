@@ -269,6 +269,14 @@ public class DownloadService {
             if (Files.exists(gifFile)) {
                 Files.deleteIfExists(src);
                 job.setFilePath(gifFile);
+                // mp4 已删除，completedFiles 里的失效路径同步替换为 gif，
+                // 否则 moveToCache 搬迁不存在的 mp4 会中断整个缓存迁移
+                List<Path> cf = job.getCompletedFiles();
+                for (int i = 0; i < cf.size(); i++) {
+                    if (cf.get(i).equals(src)) {
+                        cf.set(i, gifFile);
+                    }
+                }
             }
         } catch (Exception e) {
             logger.warn("gif 转码失败 jobId={}，保留原视频: {}", job.getJobId(), e.getMessage());
@@ -628,13 +636,19 @@ public class DownloadService {
             Files.createDirectories(dir);
 
             // 源集合：默认交付文件(filePath，多视频为合并件) + 全部单条文件(completedFiles)
+            // 只收磁盘上真实存在的文件——任一失效路径中断迁移会让 filePath 停留在已搬走的旧位置
             boolean multi = job.getCompletedFiles().size() > 1;
             List<Path> sources = new ArrayList<>();
-            sources.add(job.getFilePath());
+            if (job.getFilePath() != null && Files.exists(job.getFilePath())) {
+                sources.add(job.getFilePath());
+            }
             for (Path f : job.getCompletedFiles()) {
-                if (!f.equals(job.getFilePath())) {
+                if (!f.equals(job.getFilePath()) && Files.exists(f)) {
                     sources.add(f);
                 }
+            }
+            if (sources.isEmpty()) {
+                return;
             }
             List<Path> moved = new ArrayList<>();
             com.alibaba.fastjson.JSONArray filesMeta = new com.alibaba.fastjson.JSONArray();
