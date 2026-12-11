@@ -10,7 +10,13 @@ public class User implements Serializable {
     private static final long serialVersionUID = 1L;
 
     private Long id;
+
+    /** 邮箱账号（新注册用户）；与 phone 互斥，其一为 null */
+    private String email;
+
+    /** 手机号账号（存量用户）；与 email 互斥，其一为 null */
     private String phone;
+
     private String nickname;
     private String passwordHash;
     private String avatar;
@@ -27,4 +33,9 @@ public class User implements Serializable {
     private Long extraQuotaMb;
 
     private LocalDateTime createdAt;
+
+    /** 账号标识：邮箱优先，其次手机号（visitors/parse_history 绑定、日志展示用） */
+    public String accountKey() {
+        return email != null ? email : phone;
+    }
 }

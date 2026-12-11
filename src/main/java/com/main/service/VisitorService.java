@@ -36,13 +36,13 @@ public class VisitorService {
         }
         executor.submit(() -> {
             try {
-                // 登录请求把访客 uid 绑定到手机号；游客请求保留既有绑定不抹除
-                String phone = null;
+                // 登录请求把访客 uid 绑定到账号标识（邮箱或手机号）；游客请求保留既有绑定不抹除
+                String account = null;
                 if (userId != null) {
                     var user = authService.findUser(userId);
-                    phone = user != null ? user.getPhone() : null;
+                    account = user != null ? user.accountKey() : null;
                 }
-                visitorMapper.upsertVisit(uid, truncate(ip, 45), LocalDateTime.now(), phone);
+                visitorMapper.upsertVisit(uid, truncate(ip, 45), LocalDateTime.now(), account);
             } catch (Exception e) {
                 logger.warn("记录访客失败 uid={}: {}", uid, e.getMessage());
             }

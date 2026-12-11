@@ -54,6 +54,13 @@ GET samrol-express.shop/hotlist/juejin
 
 ## 📝 更新日志 | Changelog
 
+### 2026-12-11
+- 账号体系回切邮箱注册，完全移除阿里云短信服务：注册/找回密码恢复 163 SMTP 邮件验证码（恢复 2026-11-11 `1ffb9e3` 实现，发件人"管油阿特"，验证码 5 分钟有效、60 秒重发限频，Redis `vc:reg:`/`vc:reset:`/`vc:rate:` 键不变）；pom 移除 `alibabacloud-dysmsapi20170525`、恢复 `spring-boot-starter-mail`，`SmsService` 删除。
+- 登录双通道：`POST /api/auth/login` 接受 `account`（手机号或邮箱）——含 `@` 按邮箱查、匹配 `1[3-9]\d{9}` 按手机号查（存量手机账号继续可用），统一报"账号或密码错误"防枚举；Controller 宽容解析 `account`/`phone`/`email` 键，已发布旧版小程序的 `{phone, password}` 请求体照常登录。手机号账号不能自助重置密码（短信已下线），忘记密码需联系运营。
+- users 表新增 email 列（唯一索引）、phone 放宽为可空，email/phone 互斥存一；visitors 与 parse_history 的 user_phone 列加宽至 VARCHAR(100)（语义扩展为"账号标识"，列名不变），访客绑定与解析历史记录改用 `User.accountKey()`（email 优先）。表结构变更脚本：[doc/sql/20261211-users-email.sql](doc/sql/20261211-users-email.sql)。
+- 前端 auth-panel：注册/找回密码仅邮箱（验证码邮件），登录接受手机号或邮箱，昵称自动填充恢复邮箱前缀；mine 页账号展示 `email || phone`。
+- **部署注意**：服务器需配置 `MAIL_USERNAME`/`MAIL_PASSWORD`（163 邮箱授权码而非登录密码）环境变量并先执行上述 SQL 迁移；`ALIBABA_CLOUD_ACCESS_KEY_*`、`SMS_*` 环境变量可清理。
+
 ### 2026-11-26
 - 修复 GIF 任务产物取回失败（"产物文件不存在或已被清理"）：GIF 转码删除源 mp4 后 completedFiles 残留失效路径，缓存迁移（moveToCache）搬迁该不存在文件时异常中断——中断点恰在 gif 已迁入 _cache、filePath 尚未更新指向新位置之间，导致 /file 取件时路径失效。修复：转码成功后 completedFiles 内 mp4 路径同步替换为 gif；缓存迁移只收磁盘真实存在的文件，任何失效路径不再中断整体迁移（防御同类"产物被替换/删除"场景）。
 - X/Twitter GIF 链接解析下载能力确认（无需改动）：X 的"GIF"实为静音循环 mp4（API 类型 animated_gif），yt-dlp 按普通视频处理，裸 /status/xxx 链接解析、下载、GIF 转码全链路可用。已知边界（yt-dlp 自身限制）：带 /video/N 索引后缀的 GIF 链接在 --no-playlist 下报 "Media #N is not a video"（索引分支类型校验写死 type=video），用户去掉索引后缀重新解析即可。

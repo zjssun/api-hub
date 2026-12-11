@@ -23,37 +23,47 @@ public class AuthController extends ABaseController {
         this.usageService = usageService;
     }
 
-    /** 发送注册验证码（短信） */
+    /** 发送注册验证码（邮件） */
     @PostMapping("/register-code")
     public ResponseVO registerCode(@RequestBody Map<String, String> body) {
-        authService.sendRegisterCode(body.get("phone"), body.get("nickname"));
+        authService.sendRegisterCode(body.get("email"), body.get("nickname"));
         return getSuccessResponseVO(null);
     }
 
-    /** 注册：phone + nickname + password + code → token + user */
+    /** 注册：email + nickname + password + code → token + user */
     @PostMapping("/register")
     public ResponseVO register(@RequestBody Map<String, String> body) {
         return getSuccessResponseVO(authService.register(
-                body.get("phone"), body.get("nickname"), body.get("password"), body.get("code")));
+                body.get("email"), body.get("nickname"), body.get("password"), body.get("code")));
     }
 
-    /** 登录：phone + password → token + user */
+    /**
+     * 登录：account（手机号或邮箱）+ password → token + user。
+     * 宽容解析 account/phone/email 键：兼容已发布旧版小程序的 {phone, password} 请求体
+     */
     @PostMapping("/login")
     public ResponseVO login(@RequestBody Map<String, String> body) {
-        return getSuccessResponseVO(authService.login(body.get("phone"), body.get("password")));
+        String account = body.get("account");
+        if (!StringUtils.hasText(account)) {
+            account = body.get("phone");
+        }
+        if (!StringUtils.hasText(account)) {
+            account = body.get("email");
+        }
+        return getSuccessResponseVO(authService.login(account, body.get("password")));
     }
 
-    /** 发送重置密码验证码（短信） */
+    /** 发送重置密码验证码（邮件） */
     @PostMapping("/forgot-code")
     public ResponseVO forgotCode(@RequestBody Map<String, String> body) {
-        authService.sendResetCode(body.get("phone"));
+        authService.sendResetCode(body.get("email"));
         return getSuccessResponseVO(null);
     }
 
-    /** 重置密码：phone + code + password */
+    /** 重置密码：email + code + password */
     @PostMapping("/reset-password")
     public ResponseVO resetPassword(@RequestBody Map<String, String> body) {
-        authService.resetPassword(body.get("phone"), body.get("code"), body.get("password"));
+        authService.resetPassword(body.get("email"), body.get("code"), body.get("password"));
         return getSuccessResponseVO(null);
     }
 
@@ -70,6 +80,7 @@ public class AuthController extends ABaseController {
         }
         Map<String, Object> data = new HashMap<>();
         data.put("id", user.getId());
+        data.put("email", user.getEmail());
         data.put("phone", user.getPhone());
         data.put("nickname", user.getNickname());
         data.put("avatar", user.getAvatar());
