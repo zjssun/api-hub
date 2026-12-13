@@ -27,7 +27,13 @@ public class AGlobalExceptionHandlerController extends ABaseController {
             logger.warn("客户端连接已中断，放弃写入响应: {} {}", request.getMethod(), request.getRequestURL());
             return null;
         }
-        logger.error("请求错误，请求地址{},错误信息:", request.getRequestURL(), e);
+        // 业务异常是客户端错误（任务不存在/参数不对/配额不足等），非服务器故障，一行 WARN 即可；
+        // 其余未知异常保留 ERROR + 完整堆栈供排障
+        if (e instanceof BusinessException) {
+            logger.warn("业务异常 {} {}: {}", request.getMethod(), request.getRequestURL(), e.getMessage());
+        } else {
+            logger.error("请求错误，请求地址{},错误信息:", request.getRequestURL(), e);
+        }
         ResponseVO ajaxResponse = new ResponseVO();
         //404
         if (e instanceof NoHandlerFoundException) {
