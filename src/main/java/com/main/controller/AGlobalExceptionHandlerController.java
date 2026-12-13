@@ -22,6 +22,11 @@ public class AGlobalExceptionHandlerController extends ABaseController {
 
     @ExceptionHandler(value = Exception.class)
     Object handleException(Exception e, HttpServletRequest request) {
+        // 客户端提前断开（前端超时/用户关闭页面）：响应无人接收属常态事件，WARN 一行带过不打堆栈
+        if (isClientAbort(e)) {
+            logger.warn("客户端连接已中断，放弃写入响应: {} {}", request.getMethod(), request.getRequestURL());
+            return null;
+        }
         logger.error("请求错误，请求地址{},错误信息:", request.getRequestURL(), e);
         ResponseVO ajaxResponse = new ResponseVO();
         //404
@@ -51,5 +56,17 @@ public class AGlobalExceptionHandlerController extends ABaseController {
             ajaxResponse.setStatus(STATUC_ERROR);
         }
         return ajaxResponse;
+    }
+
+    /** 客户端中止识别：异步写响应失败 / Tomcat 连接中止，沿 cause 链向上查 */
+    private boolean isClientAbort(Throwable e) {
+        while (e != null) {
+            if (e instanceof org.springframework.web.context.request.async.AsyncRequestNotUsableException
+                    || e instanceof org.apache.catalina.connector.ClientAbortException) {
+                return true;
+            }
+            e = e.getCause();
+        }
+        return false;
     }
 }
