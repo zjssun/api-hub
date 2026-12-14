@@ -96,16 +96,21 @@ public class DownloadJob {
             info.setFileName(first.getFileName().toString());
             long sum = 0;
             boolean ok = false;
+            java.util.List<Long> sizes = new java.util.ArrayList<>(completedFiles.size());
             for (Path f : completedFiles) {
                 try {
-                    sum += java.nio.file.Files.size(f);
+                    long s = java.nio.file.Files.size(f);
+                    sum += s;
                     ok = true;
+                    sizes.add(s);
                 } catch (Exception ignored) {
+                    sizes.add(null);
                 }
             }
             if (ok) {
                 info.setFileSize(sum);
             }
+            info.setFileSizes(sizes);
         } else {
             Path p = filePath;
             if (p != null) {

@@ -128,10 +128,14 @@ public class YoutubeController extends ABaseController {
         return getSuccessResponseVO(downloadService.get(jobId));
     }
 
-    /** 取回下载产物，支持 Range（小程序 video 组件拖动进度条需要） */
+    /** 取回下载产物，支持 Range（小程序 video 组件拖动进度条需要）；
+     *  offset/length 字节切片参数：服务端截取指定区段并以 200 全量响应返回，
+     *  供前端分块续传下载（wx.downloadFile 对 Range 头透传无保证，故由服务端切片） */
     @GetMapping("/jobs/{jobId}/file")
     public ResponseEntity<?> file(@PathVariable String jobId,
                                   @RequestParam(value = "index", required = false) Integer index,
+                                  @RequestParam(value = "offset", required = false) Long offset,
+                                  @RequestParam(value = "length", required = false) Long length,
                                   @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader) {
         Path file = downloadService.getJobFile(jobId, index);
         Resource resource = new FileSystemResource(file);
@@ -143,6 +147,18 @@ public class YoutubeController extends ABaseController {
                     + URLEncoder.encode(fileName, StandardCharsets.UTF_8);
 
             MediaType mediaType = guessMediaType(fileName);
+
+            // 字节切片模式：200 + 区段字节，客户端无需依赖 Range 头
+            if (offset != null) {
+                long off = Math.max(0, offset);
+                long remaining = Math.max(0, contentLength - off);
+                long len = length != null ? Math.min(Math.max(0, length), remaining) : remaining;
+                ResourceRegion region = new ResourceRegion(resource, off, len);
+                return ResponseEntity.ok()
+                        .contentType(mediaType)
+                        .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
+                        .body(region);
+            }
 
             if (StringUtils.hasText(rangeHeader)) {
                 List<HttpRange> ranges = HttpRange.parseRanges(rangeHeader);

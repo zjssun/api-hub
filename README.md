@@ -54,6 +54,14 @@ GET samrol-express.shop/hotlist/juejin
 
 ## 📝 更新日志 | Changelog
 
+### 2026-12-14
+- GB 级大文件保存链路加固（配合前端）：`/jobs/{id}/file` 新增 `offset`/`length` 字节切片参数——服务端截取指定区段并以 200 全量响应返回（wx.downloadFile 对 Range 头透传无保证，故由服务端切片）；`JobInfo` 新增 `fileSizes`（与 `fileNames` 按索引平行的逐文件字节数）。注：前端分块拼接方案经查证在微信平台不可行——本地用户文件与缓存文件共计上限 200MB，大文件只能以临时文件形态存在且临时文件不允许程序手动写入/拼接，该切片能力暂作保留的增量 API。
+- 前端大文件保存体验（纯前端，无需部署）：保存超时 10min→30min（服务器出口 ~1MB/s 时 1.2GB 约 20 分钟）；保存期间 `wx.setKeepScreenOn(true)` 防自动锁屏断传（锁屏=切后台，微信数秒后挂起网络）；>400MB 画质下载前弹窗预估保存时长并提示保持前台；`interrupted` 类错误单独翻译为可操作提示。
+
+### 2026-12-13
+- 日志降噪：全局异常处理器对客户端断连（`AsyncRequestNotUsableException`/`ClientAbortException`，沿 cause 链识别）降级为一行 WARN 不打堆栈；`BusinessException`（任务不存在/参数错误/配额不足等客户端错误）同样改为一行 WARN——ERROR+完整堆栈只留给真正的服务器故障，Broken pipe 与死任务轮询刷屏不再淹没有效日志。
+- 前端健壮性（纯前端）：resolve 请求超时 30s→60s 对齐后端 `resolve-timeout-seconds`（wx.request 真机封顶 60s），慢解析不再被前端提前判死；下载进度轮询新增失败退出机制——"任务不存在"（后端重启/任务过期，终态）立即停轮并重置界面，其余错误连续 5 次才判定失效，修复后端重启后前端卡死"下载中"并每秒刷爆后端日志的问题。
+
 ### 2026-12-11
 - 账号体系回切邮箱注册，完全移除阿里云短信服务：注册/找回密码恢复 163 SMTP 邮件验证码（恢复 2026-11-11 `1ffb9e3` 实现，发件人"管油阿特"，验证码 5 分钟有效、60 秒重发限频，Redis `vc:reg:`/`vc:reset:`/`vc:rate:` 键不变）；pom 移除 `alibabacloud-dysmsapi20170525`、恢复 `spring-boot-starter-mail`，`SmsService` 删除。
 - 登录双通道：`POST /api/auth/login` 接受 `account`（手机号或邮箱）——含 `@` 按邮箱查、匹配 `1[3-9]\d{9}` 按手机号查（存量手机账号继续可用），统一报"账号或密码错误"防枚举；Controller 宽容解析 `account`/`phone`/`email` 键，已发布旧版小程序的 `{phone, password}` 请求体照常登录。手机号账号不能自助重置密码（短信已下线），忘记密码需联系运营。
