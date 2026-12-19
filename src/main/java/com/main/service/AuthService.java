@@ -14,7 +14,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.security.SecureRandom;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -30,6 +33,8 @@ public class AuthService {
     private static final Pattern PHONE_PATTERN = Pattern.compile("^1[3-9]\\d{9}$");
     private static final BCryptPasswordEncoder ENCODER = new BCryptPasswordEncoder();
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final DateTimeFormatter MAIL_DATE =
+            DateTimeFormatter.RFC_1123_DATE_TIME.withZone(ZoneOffset.ofHours(8));
 
     /** 注意：RedisUtils.setex/expire 的 time 单位是毫秒（项目既有约定） */
     private static final long CODE_TTL_MS = 300_000;
@@ -87,10 +92,12 @@ public class AuthService {
         try {
             var mime = mailSender.createMimeMessage();
             var helper = new org.springframework.mail.javamail.MimeMessageHelper(mime, false, "UTF-8");
-            helper.setFrom(mailFrom, "管油阿特");
+            helper.setFrom(mailFrom, "油管阿特");
             helper.setTo(email.trim());
-            helper.setSubject("【管油阿特】" + purpose);
+            helper.setSubject("【油管阿特】" + purpose);
             helper.setText("您的" + purpose + "是：" + code + "，5 分钟内有效。若非本人操作请忽略本邮件。");
+            // 仅指定邮件头的时区，保留当前时间点和 JVM 默认时区。
+            mime.setHeader("Date", MAIL_DATE.format(Instant.now()));
             mailSender.send(mime);
         } catch (Exception e) {
             logger.warn("验证码邮件发送失败 {}: {}", email, e.getMessage());
