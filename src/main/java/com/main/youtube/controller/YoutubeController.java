@@ -9,6 +9,7 @@ import com.main.youtube.entity.dto.DownloadRequest;
 import com.main.youtube.entity.dto.ResolveRequest;
 import com.main.youtube.entity.dto.VideoInfo;
 import com.main.youtube.service.DownloadService;
+import com.main.youtube.service.WechatVerifier;
 import com.main.youtube.service.YtDlpService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,6 +38,7 @@ public class YoutubeController extends ABaseController {
 
     private final YtDlpService ytDlpService;
     private final DownloadService downloadService;
+    private final WechatVerifier wechat;
     private final AuthService authService;
     private final com.main.service.ParseHistoryService historyService;
 
@@ -45,11 +47,19 @@ public class YoutubeController extends ABaseController {
     private boolean serviceClosed;
 
     public YoutubeController(YtDlpService ytDlpService, DownloadService downloadService,
-                             AuthService authService, com.main.service.ParseHistoryService historyService) {
+                             AuthService authService, com.main.service.ParseHistoryService historyService,
+                             WechatVerifier wechat) {
+        this.wechat = wechat;
         this.ytDlpService = ytDlpService;
         this.downloadService = downloadService;
         this.authService = authService;
         this.historyService = historyService;
+    }
+
+    @ExceptionHandler(WechatVerifier.AccessError.class)
+    public ResponseEntity<?> accessError(WechatVerifier.AccessError e) {
+        return ResponseEntity.status(e.status).body(java.util.Map.of(
+                "status", "error", "code", e.status.value(), "info", e.getMessage()));
     }
 
     /** 服务关闭时仅管理员放行 */
@@ -65,6 +75,7 @@ public class YoutubeController extends ABaseController {
                               jakarta.servlet.http.HttpServletRequest httpRequest) {
         Long userId = authService.resolveToken(httpRequest.getHeader("X-Auth-Token"));
         checkServiceOpen(userId);
+        wechat.verify(httpRequest.getHeader("X-WX-Code"));
         VideoInfo info = ytDlpService.resolve(request.getQuery());
         com.main.entity.po.User operator = userId != null ? authService.findUser(userId) : null;
         historyService.record(ParseHistoryService.subject(userId, httpRequest.getHeader("X-Visitor-Id")),
@@ -113,19 +124,24 @@ public class YoutubeController extends ABaseController {
         Long userId = authService.resolveToken(httpRequest.getHeader("X-Auth-Token"));
         checkServiceOpen(userId);
         String visitorUid = httpRequest.getHeader("X-Visitor-Id");
-        return getSuccessResponseVO(downloadService.submit(request, userId, visitorUid));
+        String openId = wechat.verify(httpRequest.getHeader("X-WX-Code"));
+        return getSuccessResponseVO(downloadService.submit(request, userId, visitorUid, openId));
     }
 
-    /** 任务列表（按创建时间倒序） */
-    @GetMapping("/jobs")
-    public ResponseVO jobs() {
-        return getSuccessResponseVO(downloadService.list());
+    public record SaveConfirmation(String saveToken, Integer index) {}
+
+    /** 手机保存成功后提交。凭证绑定原任务和计量主体，重试时不依赖当前登录状态。 */
+    @PostMapping("/jobs/{jobId}/saved")
+    public ResponseVO saved(@PathVariable String jobId, @RequestBody SaveConfirmation confirmation) {
+        downloadService.confirmSaved(jobId, confirmation.saveToken(), confirmation.index());
+        return getSuccessResponseVO(true);
     }
 
     /** 任务进度轮询 */
     @GetMapping("/jobs/{jobId}")
-    public ResponseVO job(@PathVariable String jobId) {
-        return getSuccessResponseVO(downloadService.get(jobId));
+    public ResponseVO job(@PathVariable String jobId,
+                          @RequestHeader(value = "X-Save-Token", required = false) String token) {
+        return getSuccessResponseVO(downloadService.get(jobId, token));
     }
 
     /** 取回下载产物，支持 Range（小程序 video 组件拖动进度条需要）；
@@ -136,8 +152,22 @@ public class YoutubeController extends ABaseController {
                                   @RequestParam(value = "index", required = false) Integer index,
                                   @RequestParam(value = "offset", required = false) Long offset,
                                   @RequestParam(value = "length", required = false) Long length,
-                                  @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader) {
-        Path file = downloadService.getJobFile(jobId, index);
+                                  @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader,
+                                  @RequestHeader(value = "X-WX-Code", required = false) String code,
+                                  @RequestHeader(value = "X-Save-Token", required = false) String saveToken) {
+        String openId = wechat.verify(code);
+        Path file;
+        try {
+            file = downloadService.getJobFile(jobId, index, saveToken, openId);
+        } catch (WechatVerifier.AccessError e) {
+            throw e;
+        } catch (BusinessException e) {
+            // downloadFile 以 HTTP 状态识别失败，不能把业务错误 JSON 作为文件保存。
+            return ResponseEntity.badRequest().body(getBusinessErrorResponseVO(e, null));
+        } catch (Exception e) {
+            logger.error("准备任务文件失败 jobId={}", jobId, e);
+            return ResponseEntity.internalServerError().build();
+        }
         Resource resource = new FileSystemResource(file);
         String fileName = file.getFileName().toString();
 
@@ -178,14 +208,15 @@ public class YoutubeController extends ABaseController {
                     .body(resource);
         } catch (Exception e) {
             logger.error("读取任务文件失败 jobId={}", jobId, e);
-            throw new BusinessException("读取文件失败: " + e.getMessage());
+            return ResponseEntity.internalServerError().build();
         }
     }
 
     /** 运行中任务 = 取消；已完成任务 = 删除记录和文件 */
     @DeleteMapping("/jobs/{jobId}")
-    public ResponseVO delete(@PathVariable String jobId) {
-        return getSuccessResponseVO(downloadService.cancelOrDelete(jobId));
+    public ResponseVO delete(@PathVariable String jobId,
+                             @RequestHeader(value = "X-Save-Token", required = false) String token) {
+        return getSuccessResponseVO(downloadService.cancelOrDelete(jobId, token));
     }
 
     private MediaType guessMediaType(String fileName) {

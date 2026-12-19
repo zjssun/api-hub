@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
@@ -20,9 +21,14 @@ import java.util.Map;
 @Service
 public class UsageService {
 
+    /** 额度按北京时间自然日结算，不修改 JVM 默认时区。 */
+    static ZonedDateTime quotaNow() {
+        return ZonedDateTime.now(ZoneId.of("Asia/Shanghai"));
+    }
+
     private static final long MB = 1024L * 1024L;
     /** 注意：RedisUtils.expire 的 time 单位是毫秒（项目既有约定） */
-    private static final long QUOTA_KEY_TTL_MS = 48L * 3600 * 1000;
+    static final long QUOTA_KEY_TTL_MS = 48L * 3600 * 1000;
 
     private final RedisUtils<Long> redisUtils;
     private final UserMapper userMapper;
@@ -43,8 +49,15 @@ public class UsageService {
     }
 
     /** 身份主体 key：登录用户 u:{userId}，游客 v:{visitorUid} */
-    private String quotaKey(Long userId, String visitorUid, LocalDate day) {
-        String subject = userId != null ? "u:" + userId : "v:" + visitorUid;
+    private static String quotaKey(Long userId, String visitorUid, LocalDate day) {
+        return quotaKey(subject(userId, visitorUid), day);
+    }
+
+    static String subject(Long userId, String visitorUid) {
+        return userId != null ? "u:" + userId : "v:" + visitorUid;
+    }
+
+    static String quotaKey(String subject, LocalDate day) {
         return "quota:" + day.format(DateTimeFormatter.BASIC_ISO_DATE) + ":" + subject;
     }
 
@@ -72,7 +85,7 @@ public class UsageService {
     }
 
     public long usedBytes(Long userId, String visitorUid) {
-        return usedBytes(userId, visitorUid, LocalDate.now());
+        return usedBytes(userId, visitorUid, quotaNow().toLocalDate());
     }
 
     private long usedBytes(Long userId, String visitorUid, LocalDate day) {
@@ -87,21 +100,11 @@ public class UsageService {
         return resolveDailyQuota(userId) - usedBytes(userId, visitorUid);
     }
 
-    /** 下载完成后按实际文件大小计费 */
-    public void charge(Long userId, String visitorUid, long bytes) {
-        if (bytes <= 0 || (userId == null && !StringUtils.hasText(visitorUid))) {
-            return;
-        }
-        String key = quotaKey(userId, visitorUid, LocalDate.now());
-        redisUtils.incrementBy(key, bytes);
-        redisUtils.expire(key, QUOTA_KEY_TTL_MS);
-    }
-
     /** /api/usage 响应体 */
     public Map<String, Object> usageInfo(Long userId, String visitorUid) {
         User user = userId == null ? null : userMapper.findById(userId);
         long quota = dailyQuota(user);
-        ZonedDateTime now = ZonedDateTime.now();
+        ZonedDateTime now = quotaNow();
         LocalDate day = now.toLocalDate();
         long used = usedBytes(userId, visitorUid, day);
         Map<String, Object> info = new HashMap<>();

@@ -34,7 +34,7 @@ class UsageServiceTest {
     }
 
     @Test
-    void usageAndCountdownAdvanceTogetherAtServerMidnight() {
+    void usageAndCountdownAdvanceTogetherAtBeijingMidnight() {
         RedisUtils<Long> redis = mock();
         UsageService service = new UsageService(redis, mock(UserMapper.class), 100, 3072, 30720);
         ZoneId zone = ZoneId.of("Asia/Shanghai");
@@ -45,7 +45,8 @@ class UsageServiceTest {
         when(redis.get("quota:20261112:v:visitor")).thenReturn(null);
 
         try (var clock = mockStatic(ZonedDateTime.class, CALLS_REAL_METHODS)) {
-            clock.when(ZonedDateTime::now).thenReturn(before, midnight);
+            clock.when(() -> ZonedDateTime.now(zone)).thenReturn(before, before, midnight, midnight);
+            assertEquals(100L * 1024 * 1024 - 123, service.remainingBytes(null, "visitor"));
             var previous = service.usageInfo(null, "visitor");
             assertEquals(123L, previous.get("usedBytes"));
             assertEquals(before.toInstant().toEpochMilli(), previous.get("serverTimeMs"));
@@ -53,7 +54,8 @@ class UsageServiceTest {
             var current = service.usageInfo(null, "visitor");
             assertEquals(0L, current.get("usedBytes"));
             assertEquals(nextMidnight.toInstant().toEpochMilli(), current.get("resetAtMs"));
-            verify(redis).get("quota:20261112:v:visitor");
+            assertEquals(100L * 1024 * 1024, service.remainingBytes(null, "visitor"));
+            verify(redis, times(2)).get("quota:20261112:v:visitor");
         }
     }
 }

@@ -1,58 +1,116 @@
-# 🚀 API-HUB
+# API-HUB
 
-> **一站式热门数据接口集合**  
-> 🌐 Unified API Hub for Trending Data Across Platforms
+API-HUB 为微信小程序提供视频解析、下载、账号和用量管理接口，也提供 CS2 职业选手比赛数据、投票和资讯热榜。后端使用 Java 23、Spring Boot 3.4.5、MyBatis-Plus、MySQL 和 Redis，视频处理依赖 yt-dlp 和 FFmpeg。
 
----
+## 接口速览 | API Overview
 
-## 📖 项目简介 | Project Introduction
+| 功能 | 请求 | 说明 |
+| --- | --- | --- |
+| 视频解析 | `POST /api/youtube/resolve` | 提交 `query`，返回视频信息、画质和条目数 |
+| 创建下载 | `POST /api/youtube/download` | 返回任务 ID，缓存命中时可直接返回 `FINISHED` |
+| 任务查询 | `GET /api/youtube/jobs/{jobId}` | 轮询状态、进度及文件清单 |
+| 取回文件 | `GET /api/youtube/jobs/{jobId}/file` | 返回文件内容，可用 `?index=0` 取第一条 |
+| 确认保存 | `POST /api/youtube/jobs/{jobId}/saved` | 手机保存成功后确认用量 |
+| 取消或删除 | `DELETE /api/youtube/jobs/{jobId}` | 取消排队中或运行中的任务，删除已结束的任务记录 |
+| 额度与历史 | `GET /api/usage`、`GET /api/history?limit=20` | 查询当前身份的用量、重置时间和解析记录 |
+| 账号 | `POST /api/auth/register`、`POST /api/auth/login`、`GET /api/auth/me` | 邮箱注册，邮箱或存量手机号登录 |
+| CS2 比赛 | `GET /getmatch/{playerName}` | 例如 `/getmatch/donk`，支持的选手见 [PlayerEnum](src/main/java/com/main/entity/enums/PlayerEnum.java) |
+| 选手主页与投票 | `GET /api/pros/{name}/faceit-url`、`POST /vote`、`GET /vote/stats` | 查询 FACEIT 主页、提交投票、查看排名 |
+| 资讯热榜 | `GET /hotlist/paper`、`/hotlist/juejin`、`/hotlist/doubanea`、`/hotlist/36kr` | 澎湃新闻、掘金、豆瓣欧美剧、36 氪 |
 
-**API-HUB** 是一个聚合热门榜单与资讯的 API 服务平台，目标是让开发者用最简单的方式获取互联网上的热门内容，无需爬虫，无需授权，开箱即用。
+## 下载与额度
 
-**API-HUB** is an aggregated API service for trending content across various platforms. Designed for developers who want quick and reliable access to hot data — no scraping, no tokens, just clean and ready-to-use APIs.
+小程序通过 `X-Visitor-Id` 标识游客，登录后同时发送 `X-Auth-Token`。配置了 `YOUTUBE_API_KEY` 时，访问 `/api/youtube/**` 还需发送 `X-Api-Key`，封面代理除外。下载相关 JSON 接口通过 `status` 表示业务结果，成功时读取 `data`，失败时读取 `info`。文件接口直接返回二进制内容。
 
----
+### 微信身份校验与发布顺序
 
-## 📚 接口速览 | API Overview
+**所有下载任务都必须通过微信校验。** 后端通过微信 `code2Session` 校验本小程序的临时登录凭证。小程序游客也能使用，无需注册业务账号。只有 API Key、访客 ID 或业务登录令牌无法创建任务或下载文件。
 
-| 📌 数据源 | 🧩 接口路径                  | 💬 描述                                                |
-|---------|--------------------------|------------------------------------------------------|
-| 🎮 职业哥天梯 | `/getmatch/{playerName}` | 查询指定玩家的天梯数据（CS2）<br>Get CS2 ladder info by player name |
-| �️ 投票 | `/vote` (POST)<br>`/vote/stats` (GET) | 为想新增的职业哥投票<br>按票数降序返回全局投票统计 |
-| �📰 澎湃新闻 | `/hotlist/paper`         | 最新要闻热点<br>Latest news highlights from The Paper      |
-| 💡 掘金技术热榜 | `/hotlist/juejin`        | 掘金社区热门文章<br>Hot tech posts from Juejin               |
-| 🎬 豆瓣欧美剧榜 | `/hotlist/doubanea`      | 豆瓣热门欧美剧<br>Trending Western shows on Douban          |
-| 🧠 36氪热门 | `/hotlist/36kr`          | 36氪商业/科技热文<br>Hot business/tech articles from 36Kr   |
+| 后端环境变量 | 配置要求 |
+| --- | --- |
+| `WECHAT_APP_ID` | 与小程序 `project.config.json` 的 `appid` 一致 |
+| `WECHAT_APP_SECRET` | 对应的 AppSecret，仅注入服务端运行环境，不放入前端、仓库或日志 |
 
-### playName | pro player Name
-目前支持以下职业哥的天梯/比赛数据（持续更新中）：
-- `donk`
-- `twistzz`
-- `niko`
-- `kyousuke`
-- `elige`
-- `ZywOo`
-- `ropz`
-- `m0nesy`
-- `w0nderful`
-- `jl`
-- `im`
-- `s1mple`
----
+1. 提审前确认审核版本连接的服务已支持微信校验和保存回执。小程序创建任务时必须收到 `saveToken`，连接旧服务会提示「未获取到下载凭证」。若生产环境计划在审核通过后更新，需提前为审核版本提供配套的后端服务。
+2. 后端配置 AppID 和 AppSecret，确保服务可通过 HTTPS 访问 `api.weixin.qq.com`。反向代理应透传鉴权请求头，并禁止缓存任务及文件响应。
+3. 审核通过后先更新生产后端，再发布小程序。旧版客户端将无法解析或下载，未绑定微信身份的任务需重新创建。缺少微信凭证或凭证无效通常返回 HTTP 403，服务端缺少微信配置或上游不可用返回 HTTP 503。
 
-## 🛠️ 如何使用 | How to Use
+解析、创建任务、每次取件（包括分片）都需分别调用 `wx.login()`，把新取得的一次性 code 放在 `X-WX-Code` 请求头。后端将微信返回的 OpenID 与任务绑定，取件时核对身份，重启后仍有效。轮询和取消使用 `X-Save-Token`，无需反复登录。封面代理供图片组件直接访问，保存回执使用任务凭证补报。
 
-1. 直接访问任意接口，例如：
+### 保存确认流程
 
-```bash
-GET samrol-express.shop/getmatch/donk
-GET samrol-express.shop/hotlist/juejin
+1. 向 `POST /api/youtube/download` 提交下载请求。例如，下载最高 720P 的 MP4 时发送以下 JSON。
+
+   ```json
+   {
+     "url": "https://www.youtube.com/watch?v=<videoId>",
+     "quality": 720,
+     "container": "mp4"
+   }
+   ```
+
+2. 保存响应中的 `data.jobId` 和 `data.saveToken`。**只有创建任务的响应会返回保存凭证**，轮询接口不会再次返回。状态为 `QUEUED` 或 `RUNNING` 时继续轮询，收到 `FINISHED` 后取件。若创建时已完成，可直接取件。
+3. 取件请求同时发送新的 `X-WX-Code` 和创建时取得的 `X-Save-Token`。单文件和合并件使用 `/file`，逐个保存使用 `/file?index=i`，索引从 0 开始。首次取件后，同一任务不能切换两种方式。
+4. 手机保存成功后，向 `POST /api/youtube/jobs/{jobId}/saved` 发送以下 JSON。逐个保存时将 `index` 替换为成功文件的索引，每个文件单独确认。
+
+   ```json
+   {
+     "saveToken": "<创建任务时返回的 saveToken>",
+     "index": null
+   }
+   ```
+
+**服务端只在收到有效的保存成功回执后扣除额度。** 创建任务、命中缓存或取回文件均不扣费。保存失败和取消时无需发送回执。逐个保存只扣已确认条目的实际字节数，合并保存按合并文件大小计量。
+
+小程序在相册保存或本地文件写入成功后上报。音频需要写入小程序本地目录并成功打开。网络异常时，小程序最多保留回执 24 小时，恢复网络或重新进入小程序后可补报。Redis 对同一任务的同一文件只计量一次。服务端依赖客户端回执，未收到回执时无法判断手机是否已保存。
+
+**每日额度在北京时间 00:00 重置。** 查询、下载预检和保存确认统一使用 `Asia/Shanghai`。跨日补报按首次成功确认时的北京日期计入，无需修改 JVM、服务器或 MySQL 时区。
+
+游客、普通账号和管理员每日基础额度分别为 100 MiB、3 GiB、30 GiB。普通账号可覆盖个人基础额度，登录账号还可追加额度。提交时会预检剩余额度，取件时会再次校验。通过 `GET /api/usage` 查看 `usedBytes`、`remainingBytes` 和 `resetAtMs`。
+
+## 服务重启与任务恢复
+
+后端启动时从本机下载目录取得任务 ID，再读取对应的 Redis 快照 `youtube:job:v1:{jobId}`。快照保存待执行的请求或已完成的文件清单，媒体文件保存在磁盘。Redis 暂时不可用时，服务每 30 秒重试恢复。
+
+| 重启前的状态 | 启动后的行为 |
+| --- | --- |
+| `QUEUED`、`RUNNING` | 重新校验额度，使用原 ID、参数和目录排队。yt-dlp 在源站支持时复用 `.part` 文件 |
+| `FINISHED` | 核对文件后恢复原 ID、保存凭证、取件方式和文件顺序。恢复本身不重复扣费 |
+| `FAILED`、`CANCELED`、已删除 | 不重新执行 |
+| 快照过期或产物缺失 | 跳过该任务，客户端需要重新提交 |
+
+**部署时同时保留 Redis 数据和整个下载目录**，包括空的任务目录和 `_cache`。默认路径相对于服务工作目录。更换发布目录时，建议将 `youtube.output-dir` 指向固定的持久化路径。首次升级前仅存在于内存的任务无法恢复。手机端正在进行的文件传输仍可能中断，需要重新取件。
+
+## 配置与验证
+
+完整配置见 [application.properties](src/main/resources/application.properties)。本次下载改动无需新增 MySQL 表。上线前请核对上方微信身份校验配置。
+
+| 配置项 | 默认值 | 用途 |
+| --- | --- | --- |
+| `youtube.output-dir` | `./downloads` | 任务目录和共享缓存的根路径 |
+| `youtube.retention-hours` | `24` | 任务快照保留时间，完成时重新计算。磁盘每小时清理一次 |
+| `youtube.max-concurrent` | `3` | 普通下载和恢复任务共用的并发上限 |
+| `youtube.playlist-max-items` | `10` | 单次播放列表下载条目上限 |
+| `youtube.cache-enabled` | `true` | 是否复用下载产物 |
+| `youtube.cache-max-mb` | `20480` | 缓存容量上限，超限时优先清理较早的文件，可能早于快照过期 |
+
+在项目根目录使用 JDK 23 和 Maven 执行测试。第二条命令需要在本机对应端口运行**独立测试 Redis**，测试会写入临时任务和用量数据。未指定端口时，回执与重启集成测试会跳过。
+
+```powershell
+mvn test
+mvn "-Dtest.redis.port=6379" test
 ```
-- 所有接口默认返回标准JSON | All interfaces return standard JSON by default.
-- 支持跨域调用（CORS Enabled）
----
+
+重启后可在日志中搜索 `下载任务恢复完成`，核对可取件和重新排队的数量。若某个任务未恢复，先检查 Redis 快照是否过期，再检查原任务目录和媒体文件是否仍存在。
 
 ## 📝 更新日志 | Changelog
+
+### 2026-12-19
+
+- 解析、创建任务及取件强制校验微信临时凭证，任务绑定微信身份。移除全局任务列表，查询及取消任务需提供任务凭证。
+- 下载额度统一在保存成功后扣除，支持按文件计量、断网补报和重复确认去重。
+- 新增 Redis 任务快照，服务重启后恢复已完成任务，未完成任务重新排队。
+- 修复多视频合并失败时第一条文件从缓存清单中丢失的问题。
 
 ### 2026-12-14
 - GB 级大文件保存链路加固（配合前端）：`/jobs/{id}/file` 新增 `offset`/`length` 字节切片参数——服务端截取指定区段并以 200 全量响应返回（wx.downloadFile 对 Range 头透传无保证，故由服务端切片）；`JobInfo` 新增 `fileSizes`（与 `fileNames` 按索引平行的逐文件字节数）。注：前端分块拼接方案经查证在微信平台不可行——本地用户文件与缓存文件共计上限 200MB，大文件只能以临时文件形态存在且临时文件不允许程序手动写入/拼接，该切片能力暂作保留的增量 API。
@@ -113,7 +171,7 @@ GET samrol-express.shop/hotlist/juejin
 - 封面代理泛化为通用缩略图代理：按 URL 透传任意 extractor 封面，域名白名单 + HTTPS 强制 + 图片类型/大小校验，按 URL 摘要磁盘缓存；缩略图接口豁免 API Key（小程序 image 标签无法携带请求头）。解析结果新增平台标识（extractor_key）。
 - 新增 X/Twitter 视频 GIF 转换：下载请求可携带 gif 标记，任务完成后经 FFmpeg 转码为循环 GIF（失败降级保留原视频）；文件接口按扩展名返回 image/gif。
 - 下载提交时校验当日剩余额度，并以动态 --max-filesize 约束 yt-dlp。完成后按实际文件字节计费，失败与取消不计费。游客默认每天 100 MB，普通账号默认每天 3 GB，可单设个人额度。管理员每天固定 30 GB，优先于个人额度。/api/usage 返回当日用量。
-- 管理员字段由 [users 表升级脚本](doc/sql/20261111-users-is-admin.sql) 添加。新环境或升级环境先对尚无该列的用户表执行一次脚本。将指定账号的 `is_admin` 设为 1 后，下一次用量查询及下载校验即使用管理员额度。默认值为 0。
+- 新增 `users.is_admin` 字段，默认值为 0。设为 1 后，下一次用量查询及下载校验即使用管理员额度。当前仓库未包含该字段的独立迁移脚本，升级旧库时请先核对表结构。
 - 新增账号体系：邮箱验证码注册/登录/忘记密码（163 SMTP 发信、Redis 存验证码与限频、BCrypt 密码散列、UUID 令牌 7 天有效可注销）；注册昵称走敏感词校验；用户表预留套餐档位与个人配额覆盖字段，为后续付费扩容留扩展位；发件人显示名"管油阿特"。
 - 新增服务总开关 service.closed：开启后解析与下载通道关闭（接口提示"服务器流量已用完"），用量接口返回 closed 标志供前端展示，其余接口不受影响。
 - 新增 youtube.proxy 配置：HTTP 代理同时作用于封面拉取（HttpClient）与 yt-dlp 解析/下载命令，供受限网络环境使用。
@@ -143,12 +201,11 @@ GET samrol-express.shop/hotlist/juejin
 
 ## 📢 免责声明 | Disclaimer
 
-- 本项目仅供学习与研究使用，所有数据来源于公开网页。
-- 本项目不存储、不篡改任何原始数据。
+- 本项目仅供学习与研究使用。请仅下载和处理有权使用的内容。
+- 服务会保存账号、访客和解析历史等记录，并按配置缓存媒体文件。部署时请妥善管理数据库、Redis 和下载目录的访问权限。
 - 若数据源变动导致接口失效，请自行适配或提交 issue。
 - 若涉及版权或合法性问题，请及时联系我们处理。
 
-> This project is for **educational and research purposes only**.  
-> All data is collected from publicly accessible sources.  
-> This project does **not** store, alter, or tamper with any original content.  
-> If there is any copyright or legal concern, please contact us for removal.
+> This project is for **educational and research purposes only**. Use only content you have permission to process.
+> The service stores account, visitor and parsing records and may cache media files.
+> Please contact us if you have a copyright or removal request.

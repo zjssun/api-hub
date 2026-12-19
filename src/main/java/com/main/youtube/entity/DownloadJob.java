@@ -30,17 +30,23 @@ public class DownloadJob {
     private volatile Path filePath;
     private volatile String errorMessage;
 
-    /** 多视频/播放列表：每个完成条目经 after_move 打印入列（下载顺序），多于一个时打包 zip */
+    /** 多视频/播放列表：按 after_move 输出顺序记录，恢复时保留原逐个取件索引。 */
     private final List<Path> completedFiles = new ArrayList<>();
 
     /** 提交者身份（用于完成时配额计费）：登录用户 id 或游客 uid */
     private Long userId;
     private String visitorUid;
+    /** 服务端从微信登录凭证取得，不接受客户端指定，不随 JobInfo 返回。 */
+    private String wechatOpenId;
+    /** 每个任务独立的保存凭证。 */
+    private String saveToken;
+    /** 首次取件后固定逐个或合并模式，避免同一任务两种方式重复计量。 */
+    private Boolean separateFiles;
 
     /** 产物缓存键（url+有效参数的摘要），完成后产物迁入 downloads/_cache/{cacheKey}/ */
     private String cacheKey;
 
-    private final LocalDateTime createdAt = LocalDateTime.now();
+    private LocalDateTime createdAt = LocalDateTime.now();
     private volatile LocalDateTime finishedAt;
 
     /** 进度条兜底（无法计算字节比时使用解析到的百分比） */

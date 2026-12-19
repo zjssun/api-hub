@@ -41,6 +41,8 @@ public class YoutubeWebConfig implements WebMvcConfigurer {
         @Override
         public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler)
                 throws IOException {
+            // 包括 Range 与按字节切片的文件响应，均不可由共享缓存代替后端授权。
+            response.setHeader("Cache-Control", "private, no-store");
             String apiKey = properties.getApiKey();
             if (!StringUtils.hasText(apiKey)) {
                 return true;

@@ -24,7 +24,7 @@ public class YoutubeProperties {
     /** 代理地址，如 127.0.0.1:7890 或 http://127.0.0.1:7890；为空直连 */
     private String proxy = "";
 
-    /** 接口鉴权 Key，请求头 X-Api-Key；为空则不校验（仅开发用） */
+    /** 可选的附加校验 X-Api-Key，独立于微信身份校验。 */
     private String apiKey = "";
 
     /** 最大并发下载数，超出排队 */
@@ -51,7 +51,7 @@ public class YoutubeProperties {
     /** 默认纯音频格式 */
     private String audioFormat = "mp3";
 
-    /** 下载产物缓存：相同链接+参数复用已下文件（命中仍计当日配额） */
+    /** 下载产物缓存：相同链接+参数复用已下文件，计量方式与新下载一致。 */
     private boolean cacheEnabled = true;
 
     /** 缓存目录总量上限（MB），超限按最旧先删 */

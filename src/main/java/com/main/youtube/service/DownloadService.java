@@ -4,12 +4,15 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.main.exception.BusinessException;
 import com.main.redis.RedisUtils;
+import com.main.service.DownloadJobStore;
 import com.main.service.UsageService;
+import com.main.service.SaveReceiptService;
 import com.main.youtube.config.YoutubeProperties;
 import com.main.youtube.entity.DownloadJob;
 import com.main.youtube.entity.dto.DownloadRequest;
 import com.main.youtube.entity.dto.JobInfo;
 import com.main.youtube.entity.enums.JobStatus;
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +39,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -64,6 +68,10 @@ public class DownloadService {
     private final YtDlpService ytDlpService;
     private final ProcessRunner processRunner;
     private final UsageService usageService;
+    private final SaveReceiptService receipts;
+    private final DownloadJobStore store;
+    private volatile boolean stopping;
+    private volatile boolean restored;
     private final RedisUtils<String> redisUtils;
 
     private final Map<String, DownloadJob> jobs = new ConcurrentHashMap<>();
@@ -76,7 +84,10 @@ public class DownloadService {
 
     public DownloadService(YoutubeProperties properties, YtDlpCommandBuilder commandBuilder,
                            YtDlpService ytDlpService, ProcessRunner processRunner,
-                           UsageService usageService, RedisUtils<String> redisUtils) {
+                           UsageService usageService, RedisUtils<String> redisUtils, SaveReceiptService receipts,
+                           DownloadJobStore store) {
+        this.store = store;
+        this.receipts = receipts;
         this.properties = properties;
         this.commandBuilder = commandBuilder;
         this.ytDlpService = ytDlpService;
@@ -86,7 +97,56 @@ public class DownloadService {
         this.concurrencyLimit = new Semaphore(Math.max(1, properties.getMaxConcurrent()));
     }
 
-    public JobInfo submit(DownloadRequest request, Long userId, String visitorUid) {
+    /** 启动时先恢复，Redis 暂时不可用时延后重试，避免误清理尚未载入的目录。 */
+    @PostConstruct
+    @Scheduled(initialDelay = 30000, fixedDelay = 30000)
+    public void restoreJobs() {
+        if (restored || stopping) return;
+        Path root = Path.of(properties.getOutputDir());
+        if (Files.notExists(root)) {
+            restored = true;
+            return;
+        }
+        int finished = 0, pending = 0;
+        try (Stream<Path> dirs = Files.list(root)) {
+            List<String> ids = dirs.filter(Files::isDirectory).map(p -> p.getFileName().toString())
+                    .filter(id -> id.matches("[0-9a-f]{12}")).toList();
+            for (String id : ids) {
+                if (stopping) return;
+                if (jobs.containsKey(id)) continue;
+                try {
+                    DownloadJobStore.Restored saved = store.read(id);
+                    if (saved == null) continue;
+                    DownloadJob job = saved.job();
+                    if (job.getStatus() == JobStatus.FINISHED) {
+                        jobs.putIfAbsent(id, job);
+                        finished++;
+                    } else {
+                        DownloadRequest request = saved.request();
+                        request.setMaxFilesizeBytes(checkQuota(request, job.getUserId(), job.getVisitorUid()));
+                        String url = ytDlpService.normalizeUrl(request.getUrl());
+                        job.setCacheKey(computeCacheKey(request, url));
+                        List<String> command = buildDownloadCommand(request, url, id);
+                        if (jobs.putIfAbsent(id, job) == null) {
+                            executor.submit(() -> runJob(job, command, request));
+                            pending++;
+                        }
+                    }
+                } catch (BusinessException e) {
+                    store.delete(id);
+                    logger.warn("任务 {} 无法重新排队: {}", id, e.getMessage());
+                } catch (IOException | IllegalArgumentException e) {
+                    logger.warn("跳过已清理或无效的任务 {}", id);
+                }
+            }
+            restored = true;
+            logger.info("下载任务恢复完成：可取件 {}，重新排队 {}", finished, pending);
+        } catch (Exception e) {
+            logger.warn("下载任务恢复未完成，30 秒后重试", e);
+        }
+    }
+
+    private long checkQuota(DownloadRequest request, Long userId, String visitorUid) {
         // 当日配额硬闸：剩余额度下发为 --max-filesize，yt-dlp 超限即中止
         long remaining = usageService.remainingBytes(userId, visitorUid);
         if (remaining <= 0) {
@@ -103,46 +163,55 @@ public class DownloadService {
             }
         }
 
+        return remaining;
+    }
+
+    public JobInfo submit(DownloadRequest request, Long userId, String visitorUid, String wechatOpenId) {
+        if (!StringUtils.hasText(wechatOpenId)) throw WechatVerifier.denied();
+        if (stopping) throw new BusinessException("服务重启中，请稍后重试");
+        long remaining = checkQuota(request, userId, visitorUid);
         String url = ytDlpService.normalizeUrl(request.getUrl());
         String cacheKey = computeCacheKey(request, url);
 
-        // 产物缓存命中：直接返回已完成任务（命中仍计当日配额）
-        JobInfo hit = tryCacheHit(cacheKey, userId, visitorUid, remaining);
+        DownloadJob job = new DownloadJob();
+        job.setJobId(UUID.randomUUID().toString().replace("-", "").substring(0, 12));
+        job.setUserId(userId);
+        job.setVisitorUid(visitorUid);
+        job.setWechatOpenId(wechatOpenId);
+        job.setSaveToken(UUID.randomUUID().toString().replace("-", ""));
+        JobInfo hit = tryCacheHit(cacheKey, job, remaining);
         if (hit != null) {
             return hit;
         }
 
         request.setMaxFilesizeBytes(remaining);
-        String jobId = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String jobId = job.getJobId();
 
         // 参数校验失败直接抛异常，不注册任务
         List<String> command = buildDownloadCommand(request, url, jobId);
 
-        DownloadJob job = new DownloadJob();
-        job.setJobId(jobId);
-        job.setUserId(userId);
-        job.setVisitorUid(visitorUid);
         job.setCacheKey(cacheKey);
+        store.enqueue(job, request);
         jobs.put(jobId, job);
         executor.submit(() -> runJob(job, command, request));
 
-        return job.toInfo();
+        return submissionInfo(job);
     }
 
-    public JobInfo get(String jobId) {
-        return requireJob(jobId).toInfo();
+    private JobInfo submissionInfo(DownloadJob job) {
+        JobInfo info = job.toInfo();
+        info.setSaveToken(job.getSaveToken());
+        return info;
     }
 
-    public List<JobInfo> list() {
-        return jobs.values().stream()
-                .sorted(Comparator.comparing(DownloadJob::getCreatedAt).reversed())
-                .map(DownloadJob::toInfo)
-                .toList();
+    public JobInfo get(String jobId, String token) {
+        return requireJob(jobId, token).toInfo();
     }
 
-    /** 返回任务产物文件路径，仅在 FINISHED 状态下可用；index 指定多视频任务中的第几个文件 */
-    public Path getJobFile(String jobId, Integer index) {
-        DownloadJob job = requireJob(jobId);
+    /** 取件同时校验任务凭证与微信身份，index 指定多视频任务中的文件。 */
+    public Path getJobFile(String jobId, Integer index, String saveToken, String wechatOpenId) {
+        DownloadJob job = requireJob(jobId, saveToken);
+        if (!job.getWechatOpenId().equals(wechatOpenId)) throw WechatVerifier.denied();
         if (job.getStatus() != JobStatus.FINISHED) {
             throw new BusinessException("任务尚未完成 (status=" + job.getStatus() + ")");
         }
@@ -154,23 +223,49 @@ public class DownloadService {
             }
             file = files.get(index);
         } else {
-            file = resolveJobFile(job);
+            file = job.getFilePath();
         }
         if (file == null || !Files.exists(file)) {
             throw new BusinessException("产物文件不存在或已被清理");
         }
+        try {
+            long bytes = Files.size(file);
+            if (bytes > usageService.remainingBytes(job.getUserId(), job.getVisitorUid())) {
+                throw new BusinessException("今日剩余额度不足");
+            }
+            synchronized (job) {
+                boolean separate = index != null;
+                if (job.getSeparateFiles() != null && job.getSeparateFiles() != separate) {
+                    throw new BusinessException("任务保存方式已确定");
+                }
+                if (job.getSeparateFiles() == null) {
+                    store.selectMode(jobId, separate);
+                    job.setSeparateFiles(separate);
+                }
+                receipts.register(jobId, saveToken, index, job.getUserId(), job.getVisitorUid(), bytes);
+            }
+        } catch (IOException e) {
+            throw new BusinessException("无法读取文件大小", e);
+        }
         return file;
     }
 
-    public JobInfo cancelOrDelete(String jobId) {
-        DownloadJob job = requireJob(jobId);
-        if (job.getStatus() == JobStatus.RUNNING || job.getStatus() == JobStatus.QUEUED) {
-            job.setStatus(JobStatus.CANCELED);
-            job.setFinishedAt(LocalDateTime.now());
-            job.killProcess();
-        } else {
-            jobs.remove(jobId);
-            deleteQuietly(jobDir(jobId));
+    public void confirmSaved(String jobId, String token, Integer index) {
+        receipts.confirm(jobId, token, index);
+    }
+
+    public JobInfo cancelOrDelete(String jobId, String token) {
+        DownloadJob job = requireJob(jobId, token);
+        synchronized (job) {
+            store.delete(jobId);
+            if (job.getStatus() == JobStatus.RUNNING || job.getStatus() == JobStatus.QUEUED) {
+                job.setStatus(JobStatus.CANCELED);
+                job.setFinishedAt(LocalDateTime.now());
+                job.killProcess();
+            } else {
+                jobs.remove(jobId);
+                deleteQuietly(jobDir(jobId));
+            }
         }
         return job.toInfo();
     }
@@ -181,10 +276,10 @@ public class DownloadService {
             concurrencyLimit.acquire();
             acquired = true;
 
-            if (job.getStatus() == JobStatus.CANCELED) {
-                return;
+            synchronized (job) {
+                if (stopping || job.getStatus() == JobStatus.CANCELED) return;
+                job.setStatus(JobStatus.RUNNING);
             }
-            job.setStatus(JobStatus.RUNNING);
 
             Path dir = jobDir(job.getJobId());
             Files.createDirectories(dir);
@@ -196,7 +291,7 @@ public class DownloadService {
                     job.getProcessRef()
             );
 
-            if (job.getStatus() == JobStatus.CANCELED) {
+            if (stopping || job.getStatus() == JobStatus.CANCELED) {
                 return;
             }
 
@@ -213,37 +308,43 @@ public class DownloadService {
                     // GIF 提取：X/Twitter 的"GIF"实为静音 mp4，下载后转 .gif
                     convertToGif(job);
                 }
-                // 完成才计当日用量（多视频按全部条目总字节）
-                if (job.getFilePath() != null && Files.exists(job.getFilePath())) {
-                    long chargeBytes = artifactBytes(job);
-                    moveToCache(job);
-                    usageService.charge(job.getUserId(), job.getVisitorUid(), chargeBytes);
+                if (stopping || job.getStatus() == JobStatus.CANCELED) return;
+                if (job.getFilePath() == null || !Files.exists(job.getFilePath())) {
+                    throw new BusinessException("下载未生成可保存的文件");
                 }
-                job.setStatus(JobStatus.FINISHED);
-                job.setPercentHint(100.0);
+                moveToCache(job);
+                // 与取消操作互斥，避免取消后又变为已完成。
+                synchronized (job) {
+                    if (stopping || job.getStatus() == JobStatus.CANCELED) return;
+                    store.finish(job);
+                    job.setPercentHint(100.0);
+                    job.setStatus(JobStatus.FINISHED);
+                }
             } else {
-                job.setStatus(JobStatus.FAILED);
-                job.setErrorMessage("yt-dlp 退出码 " + exitCode + ": " + job.tailAsString());
+                failJob(job, "yt-dlp 退出码 " + exitCode + ": " + job.tailAsString());
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            job.setStatus(JobStatus.CANCELED);
+            failJob(job, "下载被中断");
         } catch (Exception e) {
-            if (job.getStatus() != JobStatus.CANCELED) {
-                job.setStatus(JobStatus.FAILED);
-                job.setErrorMessage(e.getMessage());
+            if (!stopping && job.getStatus() != JobStatus.CANCELED) {
+                failJob(job, e.getMessage());
                 logger.error("下载任务 {} 失败", job.getJobId(), e);
             }
         } finally {
-            if (job.getStatus() == JobStatus.RUNNING || job.getStatus() == JobStatus.QUEUED) {
-                job.setStatus(JobStatus.FAILED);
-            }
-            if (job.getFinishedAt() == null) {
-                job.setFinishedAt(LocalDateTime.now());
-            }
             if (acquired) {
                 concurrencyLimit.release();
             }
+        }
+    }
+
+    private void failJob(DownloadJob job, String message) {
+        synchronized (job) {
+            if (stopping || job.getStatus() == JobStatus.CANCELED) return;
+            job.setErrorMessage(message);
+            job.setFinishedAt(LocalDateTime.now());
+            job.setStatus(JobStatus.FAILED);
+            store.discardPending(job.getJobId());
         }
     }
 
@@ -285,7 +386,7 @@ public class DownloadService {
 
     /**
      * 多视频条目按下载顺序拼接为单个视频（ffmpeg concat demuxer，-c copy 不转码）。
-     * 成功：merged 写入 filePath 作为 /file 默认交付（兼容只取单文件的旧前端），
+     * 成功：merged 写入 filePath 作为 /file 默认交付，
      * 单条文件保留在 completedFiles 供 ?index=i 逐个取回；失败 filePath 回退首个文件。
      */
     private void concatArtifacts(DownloadJob job, Path dir, String fileName) {
@@ -342,22 +443,6 @@ public class DownloadService {
         }
     }
 
-    /** 任务实际产物总字节：多视频为全部条目之和，单文件为 filePath 大小 */
-    private long artifactBytes(DownloadJob job) throws IOException {
-        List<Path> files = job.getCompletedFiles();
-        if (files.size() > 1) {
-            long sum = 0;
-            for (Path f : files) {
-                if (Files.exists(f)) {
-                    sum += Files.size(f);
-                }
-            }
-            return sum;
-        }
-        Path p = job.getFilePath();
-        return p != null && Files.exists(p) ? Files.size(p) : 0;
-    }
-
     /** ffmpeg 可执行文件路径：配置为目录时拼接平台可执行名，留空走 PATH */
     private String ffmpegBinary() {
         String configured = properties.getFfmpegPath();
@@ -408,9 +493,11 @@ public class DownloadService {
     private List<String> buildDownloadCommand(DownloadRequest request, String url, String jobId) {
         List<String> cmd = new ArrayList<>(commandBuilder.base());
         Path dir = jobDir(jobId);
+        // 重启后沿用原任务目录，源站支持时复用 yt-dlp 的 .part 文件。
+        cmd.add("--continue");
 
         // 覆盖 base 的 --no-playlist：多视频/播放列表全下（封顶 playlist-max-items 条），
-        // 产物多于一个时结束后打包 zip（见 runJob）
+        // 产物多于一个时结束后尝试合并，同时保留逐个取件能力。
         cmd.add("--yes-playlist");
         cmd.add("--playlist-end");
         cmd.add(String.valueOf(Math.max(1, properties.getPlaylistMaxItems())));
@@ -543,8 +630,8 @@ public class DownloadService {
         return sha256Hex(sb.toString()).substring(0, 24);
     }
 
-    /** 缓存命中则构造即时完成态任务并计费返回；未命中返回 null（含索引脏/文件缺失的自愈清理） */
-    private JobInfo tryCacheHit(String cacheKey, Long userId, String visitorUid, long remaining) {
+    /** 缓存命中也沿用提交时协商的计量方式。 */
+    private JobInfo tryCacheHit(String cacheKey, DownloadJob job, long remaining) {
         if (!properties.isCacheEnabled()) {
             return null;
         }
@@ -605,14 +692,6 @@ public class DownloadService {
             throw new BusinessException("今日剩余额度不足（该文件需约 " + (total / 1048576 + 1) + " MB）");
         }
 
-        // 命中照常计当日配额（多文件按总字节）
-        usageService.charge(userId, visitorUid, total);
-
-        DownloadJob job = new DownloadJob();
-        job.setJobId(UUID.randomUUID().toString().replace("-", "").substring(0, 12));
-        job.setUserId(userId);
-        job.setVisitorUid(visitorUid);
-        job.setStatus(JobStatus.FINISHED);
         job.setPercentHint(100.0);
         if (files.size() > 1) {
             job.getCompletedFiles().addAll(files);
@@ -620,10 +699,11 @@ public class DownloadService {
         job.setFilePath(mergedFile != null ? mergedFile : files.get(0));
         job.setDownloadedBytes(total);
         job.setTotalBytes(total);
-        job.setFinishedAt(LocalDateTime.now());
+        store.finish(job);
+        job.setStatus(JobStatus.FINISHED);
         jobs.put(job.getJobId(), job);
         logger.info("下载缓存命中 jobId={} files={} sizeBytes={}", job.getJobId(), files.size(), total);
-        return job.toInfo();
+        return submissionInfo(job);
     }
 
     /** 全部产物迁入共享缓存目录并写索引（files[]+totalBytes）；迁移失败保留 jobDir 原文件，不影响本次取件 */
@@ -638,6 +718,8 @@ public class DownloadService {
             // 源集合：默认交付文件(filePath，多视频为合并件) + 全部单条文件(completedFiles)
             // 只收磁盘上真实存在的文件——任一失效路径中断迁移会让 filePath 停留在已搬走的旧位置
             boolean multi = job.getCompletedFiles().size() > 1;
+            // 合并失败时默认文件就是第一条，不能把它从逐个取件清单中排除。
+            boolean hasMerged = multi && !job.getCompletedFiles().contains(job.getFilePath());
             List<Path> sources = new ArrayList<>();
             if (job.getFilePath() != null && Files.exists(job.getFilePath())) {
                 sources.add(job.getFilePath());
@@ -657,20 +739,21 @@ public class DownloadService {
                 Path dest = dir.resolve(src.getFileName().toString());
                 Files.move(src, dest, StandardCopyOption.REPLACE_EXISTING);
                 moved.add(dest);
-                if (multi && !src.equals(job.getFilePath())) {
+                boolean item = !hasMerged || !src.equals(job.getFilePath());
+                if (multi && item) {
                     JSONObject fm = new JSONObject();
                     fm.put("fileName", dest.getFileName().toString());
                     filesMeta.add(fm);
                 }
-                // 计费口径=单条文件之和；单文件任务即 filePath 自身
-                if (!multi || !src.equals(job.getFilePath())) {
+                // 缓存预检使用单条文件之和，回执按实际取件大小计量。
+                if (item) {
                     total += Files.size(dest);
                 }
             }
             job.setFilePath(moved.get(0));
-            if (multi) {
+            if (!job.getCompletedFiles().isEmpty()) {
                 job.getCompletedFiles().clear();
-                job.getCompletedFiles().addAll(moved.subList(1, moved.size()));
+                job.getCompletedFiles().addAll(moved.subList(hasMerged ? 1 : 0, moved.size()));
             }
 
             JSONObject entry = new JSONObject();
@@ -701,20 +784,14 @@ public class DownloadService {
         }
     }
 
-    private DownloadJob requireJob(String jobId) {
+    private DownloadJob requireJob(String jobId, String token) {
+        if (!StringUtils.hasText(token)) throw WechatVerifier.denied();
         DownloadJob job = jobs.get(jobId);
         if (job == null) {
             throw new BusinessException("任务不存在: " + jobId);
         }
+        if (!token.equals(job.getSaveToken())) throw WechatVerifier.denied();
         return job;
-    }
-
-    private Path resolveJobFile(DownloadJob job) {
-        Path file = job.getFilePath();
-        if (file != null && Files.exists(file)) {
-            return file;
-        }
-        return findNewestFile(jobDir(job.getJobId()));
     }
 
     private Path findNewestFile(Path dir) {
@@ -724,6 +801,7 @@ public class DownloadService {
         try (Stream<Path> stream = Files.list(dir)) {
             return stream
                     .filter(Files::isRegularFile)
+                    .filter(file -> !file.getFileName().toString().matches(".*(\\.part.*|\\.ytdl|\\.temp\\..*|\\.txt)$"))
                     .max(Comparator.comparing(p -> p.toFile().lastModified()))
                     .orElse(null);
         } catch (IOException e) {
@@ -761,6 +839,7 @@ public class DownloadService {
     /** 定时清理过期任务目录和任务记录 */
     @Scheduled(fixedDelay = 3600_000)
     public void cleanupExpired() {
+        if (!restored || stopping) return;
         LocalDateTime deadline = LocalDateTime.now().minusHours(properties.getRetentionHours());
         Path baseDir = Path.of(properties.getOutputDir());
         if (!Files.isDirectory(baseDir)) {
@@ -770,9 +849,8 @@ public class DownloadService {
         int removed = 0;
         for (DownloadJob job : jobs.values()) {
             boolean expired = job.getFinishedAt() != null && job.getFinishedAt().isBefore(deadline);
-            boolean stale = job.getCreatedAt().isBefore(deadline)
-                    && job.getStatus() != JobStatus.RUNNING && job.getStatus() != JobStatus.QUEUED;
-            if (expired || stale) {
+            if (expired) {
+                store.delete(job.getJobId());
                 jobs.remove(job.getJobId());
                 deleteQuietly(jobDir(job.getJobId()));
                 removed++;
@@ -865,11 +943,19 @@ public class DownloadService {
 
     @PreDestroy
     public void shutdown() {
+        stopping = true;
+        executor.shutdownNow();
         for (DownloadJob job : jobs.values()) {
             if (job.getStatus() == JobStatus.RUNNING || job.getStatus() == JobStatus.QUEUED) {
                 job.killProcess();
             }
         }
-        executor.shutdown();
+        try {
+            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                logger.warn("下载进程未全部退出，未完成任务将在下次启动时恢复");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

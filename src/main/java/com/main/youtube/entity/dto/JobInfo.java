@@ -9,6 +9,9 @@ import java.util.List;
 public class JobInfo {
 
     private String jobId;
+    /** 仅创建任务时发给提交者，轮询时不再返回。 */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String saveToken;
     private JobStatus status;
 
     /** 0-100，总大小未知时为 -1 */
